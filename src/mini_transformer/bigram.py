@@ -22,6 +22,7 @@ class BigramModel:
         np.add.at(self.counts, (tokens[:-1], tokens[1:]), 1)
 
         adjusted = self.counts + alpha
+        # Each of the V columns adds alpha, so row i sums to N_i + alpha * V.
         totals = adjusted.sum(axis=1, keepdims=True)
 
         # With alpha=0 an unobserved context keeps its uniform distribution.
