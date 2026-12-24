@@ -2,11 +2,17 @@ import numpy as np
 
 
 class BigramModel:
-    """Estimate next-token probabilities from adjacent pairs in a token stream."""
+    """Estimate next-token probabilities from adjacent pairs in a token stream.
 
-    def __init__(self, tokens: np.ndarray, vocab_size: int):
+    The default alpha=0 uses observed frequencies. Set alpha=1 for Laplace
+    smoothing. The counts array always contains the original observations.
+    """
+
+    def __init__(self, tokens: np.ndarray, vocab_size: int, *, alpha: float = 0.0):
         if not 1 <= vocab_size <= 256:
             raise ValueError("A uint8 vocabulary must have 1 to 256 tokens")
+        if not np.isfinite(alpha) or alpha < 0:
+            raise ValueError("alpha must be finite and nonnegative")
         self.vocab_size = vocab_size
         self._validate_tokens(tokens)
         if len(tokens) < 2:
@@ -15,10 +21,23 @@ class BigramModel:
         self.counts = np.zeros((vocab_size, vocab_size), dtype=np.int32)
         np.add.at(self.counts, (tokens[:-1], tokens[1:]), 1)
 
-        # Use a uniform distribution only for rows with no observed successor.
-        totals = self.counts.sum(axis=1, keepdims=True)
+        adjusted = self.counts + alpha
+        totals = adjusted.sum(axis=1, keepdims=True)
+
+        # With alpha=0 an unobserved context keeps its uniform distribution.
         self.probs = np.full(self.counts.shape, 1 / vocab_size)
-        np.divide(self.counts, totals, out=self.probs, where=totals > 0)
+        np.divide(adjusted, totals, out=self.probs, where=totals > 0)
+
+    def bits_per_character(self, tokens: np.ndarray) -> float:
+        """Return cross-entropy in bits, including infinite loss for impossible pairs."""
+        self._validate_tokens(tokens)
+        if len(tokens) < 2:
+            raise ValueError("Scoring requires at least one token pair")
+        target_probs = self.probs[tokens[:-1], tokens[1:]]
+
+        if np.any(target_probs == 0):
+            return float("inf")
+        return float(-np.log2(target_probs).mean())
 
     def generate(
         self, prompt: np.ndarray, num_tokens: int, rng: np.random.Generator

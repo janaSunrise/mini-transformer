@@ -289,7 +289,296 @@ After `t`, both `h` and a space are possible, with `h` more likely.
 The sampled token becomes the current token for the next draw. The
 counts stay fixed throughout generation.
 
-Run `uv run mini-transformer` from the project root to generate 300
-characters. The prompt ends in a newline, so the first draw uses the
-newline row. The rest of the prompt appears in the output but has no
-influence on that draw.
+## Measuring predictions with cross-entropy
+
+In `First Citizen`, the character after the first `t` is a space. Our
+bigram model assigns 34.10% to `h` and 24.64% to a space. Its most
+likely guess is wrong. Would a model that assigned just 0.1% to the
+space deserve the same score?
+
+**Accuracy** counts both guesses as wrong. **Loss** lets us measure
+how much probability each model assigned to the character that actually
+appeared. During evaluation we look up that probability directly. We
+don't need to sample a character.
+
+### What should a loss function do?
+
+Let $p$ be the probability assigned to the character that actually appears.
+For our next-character predictions, we want a loss with three properties.
+
+- Giving the correct character more probability should lower the loss.
+- Giving it probability 1 should produce zero loss.
+- Giving it a probability close to zero should carry a large penalty.
+
+The negative logarithm has all three properties. In particular, the
+penalty grows without bound as $p$ approaches zero.
+
+### Scoring one prediction
+
+Using base 2, the loss in bits is $-\log_2(p)$. This is the negative
+log-likelihood of the observed character.
+
+| Probability of the actual character | Loss in bits |
+| ---: | ---: |
+| 100% | 0 |
+| 50% | 1 |
+| 25% | 2 |
+| 12.5% | 3 |
+| 0.1% | 9.97 |
+
+Each time the probability halves, the loss increases by one bit. The
+space after `First` costs about 2.02 bits because its probability is
+just below 25%. The model that gave it 0.1% pays almost 10 bits.
+
+### Why use a logarithm?
+
+To score the continuation `he` after `t`, the bigram model multiplies
+the probability of `h` after `t` by the probability of `e` after `h`.
+For long passages, multiplying many small probabilities can produce a
+number too small for the computer to represent. Logarithms turn the
+product into a sum, so we can add the individual losses instead.
+
+$$
+-\log_2(p_1 p_2) = -\log_2(p_1) - \log_2(p_2)
+$$
+
+### Why not use `1 - p`?
+
+Suppose we see the same context four times. The next character is `a`
+three times and `b` once. Compare two models that both pick `a` as their
+most likely answer.
+
+| Probabilities for `a` and `b` | Accuracy | Mean `1 - p` | Mean loss in bits |
+| --- | ---: | ---: | ---: |
+| 75% and 25% | 75% | 0.375 | 0.811 |
+| 90% and 10% | 75% | 0.300 | 0.944 |
+
+For the second model, `1 - p` gives three penalties of 0.1 and one of
+0.9. Their mean is 0.3. By that measure the model can do even better by
+giving `a` 100% and `b` 0%, despite having seen `b` once.
+
+Log loss rewards matching the observed frequencies. Reducing the
+probability of `b` from 25% to 10% raises the cost of that one observation
+from 2 to 3.32 bits. That increase outweighs the savings on the three
+occurrences of `a`.
+
+This connects counting to learning. Normalizing each observed row already
+gives the probabilities that minimize its training log loss. Later, a
+neural network will adjust shared weights in small steps to reduce loss.
+The loss tells us how well the predictions fit the data, and its gradient
+tells us how a small change in each weight would affect that loss.
+
+### Scoring a sequence
+
+Given the initial `F` in `First`, we have four predictions to score.
+
+| Current | Target | Probability of target | Loss in bits |
+| --- | --- | ---: | ---: |
+| `F` | `i` | 17.21% | 2.54 |
+| `i` | `r` | 5.83% | 4.10 |
+| `r` | `s` | 5.52% | 4.18 |
+| `s` | `t` | 13.55% | 2.88 |
+
+### Cross-entropy loss
+
+Each position has one observed target. Let $p_i$ be the probability
+assigned to that target at position $i$. The **cross-entropy loss** is
+the mean negative log-likelihood over all $N$ predictions.
+
+$$
+L = -\frac{1}{N}\sum_{i=1}^{N}\log_2(p_i)
+$$
+
+Using base 2 gives us **bits per character (BPC)**. Taking the mean lets
+us compare passages of different lengths. For `First`, we average the
+four losses above to get about 3.425 BPC.
+
+To reproduce the calculation from the project root, use the same
+training split as the generator.
+
+```py
+from pathlib import Path
+
+import numpy as np
+
+from mini_transformer.bigram import BigramModel
+from mini_transformer.data import split_data
+from mini_transformer.tokenizer import Tokenizer
+
+text = Path("data/shakespeare.txt").read_text(encoding="utf-8")
+tokenizer = Tokenizer(text)
+train, val = split_data(tokenizer.encode(text))
+model = BigramModel(train, len(tokenizer.vocab))
+
+tokens = tokenizer.encode("First")
+x, y = tokens[:-1], tokens[1:]
+target_probs = model.probs[x, y]
+losses = -np.log2(target_probs)
+print(losses.mean())  # 3.4254 bits per character
+```
+
+`model.probs[x, y]` pairs up the indices. The first lookup uses the row
+for `F` and column for `i`, the second uses the row for `i` and column for
+`r`, and so on. We get four probabilities from the entire 65 × 65 table.
+
+### How good is our model?
+
+A uniform model gives each of the 65 characters the same probability,
+so its loss is the same for every prediction.
+
+$$
+-\log_2(1/65) = \log_2(65) \approx 6.022 \text{ BPC}
+$$
+
+On `First`, the bigram model's top guess misses all four targets, yet it
+assigns each one more probability than the uniform model does. Across
+the full training and validation splits, the results differ sharply.
+
+| Model | Training loss (BPC) | Validation loss (BPC) |
+| --- | ---: | ---: |
+| Uniform | 6.022 | 6.022 |
+| Bigram | 3.537 | ∞ |
+
+### What happens on unseen text?
+
+The first character of each split supplies the initial context. We score
+every subsequent character using the same model fitted on `train`.
+
+```py
+train_probs = model.probs[train[:-1], train[1:]]
+val_probs = model.probs[val[:-1], val[1:]]
+print(-np.log2(train_probs).mean())  # 3.5374 BPC
+print(np.count_nonzero(val_probs == 0))  # 187
+```
+
+The validation text contains `buzz!`. During training, the model saw
+`z` followed by other characters, but it never saw `z!`. The `z` row
+therefore has observations, so the fallback for an empty row doesn't
+apply. The specific cell for `z → !` has probability zero.
+
+Across 111,539 validation predictions, 187 occurrences of 23 distinct
+pairs receive zero probability. Even one such event makes the mean loss
+infinite because $-\log_2(p)$ grows without bound as $p$ approaches zero.
+Skipping these events would leave the model's worst predictions out of
+the score. This motivates **smoothing**, which reserves some probability
+for pairs missing from the training text.
+
+## Laplace smoothing
+
+**Smoothing changes the probabilities. Cross-entropy scores them.** We
+can compare two versions of the bigram model by fitting both to the
+same training text and scoring both on the same validation pairs.
+
+### Empty rows and missing pairs
+
+Consider the four-token vocabulary from the NumPy example. The sequence
+`[1, 2, 1, 1, 3]` gives us four transitions, `1 → 2`, `2 → 1`, `1 → 1`
+and `1 → 3`. The table below lists successors in the order `[0, 1, 2, 3]`.
+
+| Current token | Observed counts | Probabilities without smoothing |
+| --- | --- | --- |
+| 0 | `[0, 0, 0, 0]` | `[1/4, 1/4, 1/4, 1/4]` |
+| 1 | `[0, 1, 1, 1]` | `[0, 1/3, 1/3, 1/3]` |
+| 2 | `[0, 1, 0, 0]` | `[0, 1, 0, 0]` |
+| 3 | `[0, 0, 0, 0]` | `[1/4, 1/4, 1/4, 1/4]` |
+
+Token 3 occurs only at the end, so it has no observed successor. Its
+row stays uniform because `where=totals > 0` skips the entire row.
+Token 1 has three successors, so its row does get divided by 3. The
+zero in column 0 survives that division. If validation contains `1 → 0`,
+the model assigns it zero probability and the loss becomes infinite.
+
+### Adding one to every count
+
+Laplace smoothing adds one imaginary observation, called a *pseudocount*,
+to **each possible successor** before normalizing. For token 1 this gives
+
+```text
+Successor                 0    1    2    3
+Observed counts           0    1    1    1     total 3
+Add one per successor    +1   +1   +1   +1
+Adjusted counts           1    2    2    2     total 7
+Probabilities            1/7  2/7  2/7  2/7
+```
+
+Adding one to four cells increases the denominator by four. The new
+probabilities still sum to 1. The previously unseen `1 → 0` now costs
+$-\log_2(1/7) \approx 2.807$ bits. Each observed successor gives up a
+little probability, dropping from $1/3$ to $2/7$.
+
+### What does alpha control?
+
+We can add any nonnegative amount $\alpha$ to each cell. If $C_{ij}$
+counts the times token $j$ follows token $i$, $N_i$ is the sum of row
+$i$, and $V$ is the vocabulary size, the new estimate is
+
+$$
+P_\alpha(j \mid i) = \frac{C_{ij} + \alpha}{N_i + \alpha V}.
+$$
+
+- `alpha=0` keeps the original frequencies. An empty row uses the uniform
+  fallback because the denominator would otherwise be zero.
+- `alpha=1` is Laplace smoothing, also called add-one smoothing.
+- A fractional value such as `alpha=0.1` adds less weight to each possible
+  successor. As alpha grows, the row moves closer to a uniform distribution.
+
+The same alpha has a larger effect on a row with only three observations
+than on a row with thousands. The added counts are equal in both cases,
+but they make up a larger fraction of the smaller row's new total.
+
+### Following the NumPy implementation
+
+```py
+adjusted = counts + alpha
+totals = adjusted.sum(axis=1, keepdims=True)
+probs = np.full(counts.shape, 1 / vocab_size)
+np.divide(adjusted, totals, out=probs, where=totals > 0)
+```
+
+`adjusted` is a new array, so the model retains the real counts.
+For a four-token vocabulary, `keepdims=True` produces a `(4, 1)` column
+of totals. Both the division and the mask broadcast across each row.
+Without it, a `(4,)` array would line up with the columns. NumPy would
+accept the shapes but divide each column by a different row's total.
+Check `probs.sum(axis=1)` to see that every row sums to one.
+
+We can reproduce the single-pair loss with the project implementation.
+
+```py
+import numpy as np
+from mini_transformer.bigram import BigramModel
+
+tokens = np.array([1, 2, 1, 1, 3])
+pair = np.array([1, 0])
+for alpha in (0, 1):
+    model = BigramModel(tokens, vocab_size=4, alpha=alpha)
+    print(model.counts[1], model.probs[1])
+    print(model.bits_per_character(pair))  # inf, then 2.807354...
+```
+
+`bits_per_character` uses the same cross-entropy calculation in both
+cases. If any observed pair has probability zero, it returns infinity
+explicitly so that we never need to evaluate `np.log2(0)`.
+
+### Comparing both models on Tiny Shakespeare
+
+```sh
+uv run mini-transformer
+uv run mini-transformer --alpha 1
+```
+
+| Model | Training BPC | Validation BPC | Validation pairs given zero probability |
+| --- | ---: | ---: | ---: |
+| Original (`alpha=0`) | 3.5374 | ∞ | 187 |
+| Laplace (`alpha=1`) | 3.5412 | 3.5806 | 0 |
+
+Take the `z!` in `buzz!`. Of the 320 training pairs starting with `z`,
+none ends with `!`. Adding one count for each of the 65
+possible successors gives `!` probability $1/(320 + 65) = 1/385$ after
+`z`. That prediction now costs about 8.59 bits.
+
+Training loss rises slightly because smoothing reserves probability for
+events absent from the training text. The most likely character in each
+row stays the same because we add the same amount to every cell.
+Validation accuracy stays at 26.98% in both runs, even though the
+validation cross-entropy changes substantially.
