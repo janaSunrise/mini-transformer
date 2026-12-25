@@ -1,6 +1,6 @@
 # Mini Transformer
 
-A character-level transformer in NumPy. The goal is to fit the trained model in under 2,000 bytes.
+Building a character-level transformer from scratch in NumPy using Tiny Shakespeare.
 
 ## Setup
 
