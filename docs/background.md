@@ -695,27 +695,41 @@ $$
 
 ### Applying softmax to a Shakespeare batch
 
-Run the following from the project root after the imports above. We can
-check the score representation against a model whose probabilities we
-already know.
+Run this example from the project root to check the score representation
+against a model whose probabilities we already know.
 
 ```py
 from pathlib import Path
+
+import numpy as np
+
 from mini_transformer.bigram import BigramModel
 from mini_transformer.data import get_batch, split_data
+from mini_transformer.functional import cross_entropy, softmax
 from mini_transformer.tokenizer import Tokenizer
 
 text = Path("data/shakespeare.txt").read_text(encoding="utf-8")
 tokenizer = Tokenizer(text)
 train, val = split_data(tokenizer.encode(text))
 model = BigramModel(train, len(tokenizer.vocab), alpha=1)
+
+# Add 1 to match its Laplace smoothing.
+# For each row, softmax(ln(C + 1)) = (C + 1) / Σ(C + 1).
 scores = np.log(model.counts + 1)
 print(np.allclose(softmax(scores), model.probs))  # True
 
 rng = np.random.default_rng(42)
 x, y = get_batch(train, batch_size=32, context_length=16, rng=rng)
+
+# Each input ID selects a whole row of 65 scores.
+# logits[b, t, j] = scores[x[b, t], j], giving shape (32, 16, 65).
 logits = scores[x]
+
+# Cross-entropy uses ln
 print(cross_entropy(logits, y) / np.log(2))  # 3.5794 BPC on this batch
+
+# Indexing with both x and y selects P(next = y | current = x).
+# Average -log₂(p) over the same 32 × 16 = 512 observed transitions.
 print(-np.log2(model.probs[x, y]).mean())    # Same batch, same loss
 ```
 
