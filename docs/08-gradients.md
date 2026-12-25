@@ -119,55 +119,6 @@ gradient when all scores start at zero.
 | `h` | 0 | 0 | 0 |
 | `t` | +0.0154 | −0.9846 | +0.0154 |
 
-## Where do those numbers come from?
-
-Look back at the two terms of the loss. Differentiating the first term
-with respect to a score in the `t` row gives the softmax probability of
-that successor.
-
-$$
-\frac{\partial}{\partial W_{t,j}}
-\ln\left(\sum_k e^{W_{t,k}}\right)
-= \frac{e^{W_{t,j}}}{\sum_k e^{W_{t,k}}}
-= p_j.
-$$
-
-The second term, $-W_{t,h}$, contributes $-1$ when $j=h$ and zero
-otherwise. So we can compute the whole row by copying the probabilities
-and subtracting one at the target. With a uniform prediction, that gives
-$1/65 - 1$ for `h` and $1/65$ for each of the other 64 characters.
-
-## Using the gradient to reduce the loss
-
-The gradient points in the direction of steepest local increase in loss.
-To reduce the loss, take a small step in the opposite direction. The
-learning rate $\eta$ controls the size of that step.
-
-$$
-W_{\text{new}} = W - \eta \nabla_W L
-$$
-
-Continuing the `t → h` example above, we can compute the exact gradient
-and take one step using the same cross-entropy loss in nats.
-
-```py
-from mini_transformer.functional import softmax
-
-t, h = tokenizer.encode("th")
-grad_W = np.zeros_like(W)
-grad_W[t] = softmax(W[t])
-grad_W[t, h] -= 1
-
-learning_rate = 0.1
-updated = W - learning_rate * grad_W
-print(cross_entropy(W[x], y))        # 4.1744 nats
-print(cross_entropy(updated[x], y))  # 4.0760 nats
-```
-
-Subtracting the negative derivative raises the score for `h`. Subtracting
-the positive derivatives lowers the competing scores. Every other row
-stays unchanged.
-
-A batch can contain both `t → h` and `t → e`, so the same score may help
-one prediction and hurt another. For the mean loss, we add each example's
-contribution to its row and divide by the total number of predictions.
+Estimating every entry this way would take one extra forward pass per
+weight. [The next note](09-analytical-gradients.md) derives a formula that
+gives the whole row at once, then uses it to reduce the loss.

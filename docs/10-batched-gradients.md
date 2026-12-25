@@ -7,21 +7,15 @@ have different targets. How should we update that one row?
 ## Start with a single prediction
 
 Let $z$ be the logits for one position, $p$ the softmax probabilities,
-and $y$ the index of the correct character. Cross-entropy in nats gives
+and $q$ the one-hot vector for the correct character. We
+[already found](09-analytical-gradients.md) the gradient of the
+cross-entropy $\ell$ in nats.
 
 $$
-\ell = \ln\left(\sum_j e^{z_j}\right) - z_y.
+\nabla_z \ell = p - q
 $$
 
-The derivative of the first term with respect to $z_j$ is $p_j$.
-The second term contributes $-1$ only for the correct character.
-So we can compute the gradient by copying the probabilities and subtracting
-one at the target index. Equivalently, subtract a one-hot vector $q$,
-which contains a 1 at the target and zeros everywhere else.
-
-$$
-\nabla_z \ell = p - q.
-$$
+In code, copy the probabilities and subtract one at the target index.
 
 ## Two targets for one input
 
@@ -147,6 +141,36 @@ The resulting weight gradient has one row per vocabulary item.
  [-0.166667 -0.166667  0.333333]]
 ```
 
+## Checking the batch gradient
+
+Compare `batch_gradient` with numerical slopes before relying on it. Use
+random weights so that every row gives a different prediction, and enough
+positions that some inputs must repeat. Here 24 positions share 5 rows.
+
+```py
+rng = np.random.default_rng(0)
+W_check = rng.normal(size=(5, 5))
+x_check = rng.integers(0, 5, size=(4, 6))
+y_check = rng.integers(0, 5, size=(4, 6))
+
+step = 1e-5
+numerical = np.zeros_like(W_check)
+for i, j in np.ndindex(W_check.shape):
+    up, down = W_check.copy(), W_check.copy()
+    up[i, j] += step
+    down[i, j] -= step
+    change = cross_entropy(up[x_check], y_check) - cross_entropy(down[x_check], y_check)
+    numerical[i, j] = change / (2 * step)
+
+analytical = batch_gradient(W_check, x_check, y_check)
+print(np.abs(analytical - numerical).max() < 1e-8)  # True
+```
+
+This **central difference** measures the loss on both sides of each weight.
+Its error shrinks with the square of the step, while the one-sided version's
+error shrinks only in proportion to the step. The same check works for any
+layer whose gradient we derive by hand.
+
 ## Taking one step
 
 ```py
@@ -241,6 +265,13 @@ This is exactly the probability we obtained by normalizing each row of
 the count table. For `t → h`, the target is $20{,}592/60{,}384 \approx 34.1\%$.
 An individual mini-batch can have different frequencies, so its gradient
 can still move the weights even when the full training gradient is zero.
+
+A zero gradient alone doesn't prove that we've reached the lowest loss.
+Here it does, because the loss is **convex** in $W$. Each prediction's loss
+is $\ln\sum_j e^{z_j}$, which is convex, minus a single score, which is
+linear. An average of convex functions is also convex, so any point with
+zero gradient is a global minimum. A transformer's loss isn't convex in its
+weights, so we lose this guarantee there.
 
 ### What about unseen pairs?
 

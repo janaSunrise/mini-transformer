@@ -121,12 +121,18 @@ Softmax gives equal probability to every character when all scores are
 zero. Each exponential is $e^0=1$, so the target receives $1/65$ and
 the initial loss is $-\ln(1/65)=\ln(65)$.
 
-Zero initialization works here because the target tells us which score
-to increase. We could also start with small random scores, for example
-`rng.normal(0, 0.01, size=(V, V))` using a NumPy random generator. In a
-network with hidden layers, identical starting weights can make several
-units learn the same features, which is one reason to initialize them
-randomly.
+Zero initialization works here because `W` holds the logits themselves.
+The target tells us directly which score to raise and which to lower. We
+could also start with small random scores, for example
+`rng.normal(0, 0.01, size=(V, V))` using a NumPy random generator.
+
+**Don't carry zero initialization over to a network with hidden layers.**
+Suppose `hidden = np.tanh(u @ W1)` and `logits = hidden @ W2`. If both
+matrices are zero, changing any one weight leaves the logits at zero, so
+the loss gives no signal about which weight to move. Starting every weight
+at the same nonzero value has a different problem. All hidden units compute
+the same thing and receive the same updates, so they never become different.
+Random starting weights avoid both problems.
 
 ## What does changing one weight do?
 

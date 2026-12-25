@@ -123,5 +123,24 @@ possible successors gives `!` probability $1/(320 + 65) = 1/385$ after
 Training loss rises slightly because smoothing reserves probability for
 events absent from the training text. The most likely character in each
 row stays the same because we add the same amount to every cell.
-Validation accuracy stays at 26.98% in both runs, even though the
-validation cross-entropy changes substantially.
+Validation accuracy therefore stays the same, even though the validation
+cross-entropy changes substantially. The command above only prints losses,
+so measure accuracy separately.
+
+```py
+from pathlib import Path
+
+from mini_transformer.bigram import BigramModel
+from mini_transformer.data import split_data
+from mini_transformer.tokenizer import Tokenizer
+
+text = Path("data/shakespeare.txt").read_text(encoding="utf-8")
+tokenizer = Tokenizer(text)
+train, val = split_data(tokenizer.encode(text))
+
+for alpha in (0, 1):
+    model = BigramModel(train, len(tokenizer.vocab), alpha=alpha)
+    guesses = model.probs.argmax(axis=1)  # Most likely successor in each row
+    accuracy = (guesses[val[:-1]] == val[1:]).mean()
+    print(alpha, f"{accuracy:.2%}")  # 26.98% for both
+```

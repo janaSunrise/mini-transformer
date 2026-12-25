@@ -176,7 +176,40 @@ The finite difference approximates the derivative using a small step.
 Agreement to six decimal places tells us the formula matches the observed
 change in loss for these weights.
 
+This check has a blind spot. With `W` at zero, every row gives the same
+prediction, so reading the wrong row with `softmax(W[target])` would also
+pass. [The next note](10-batched-gradients.md) repeats the check with
+random weights.
+
 The formula $p-q$ assumes one prediction and a natural logarithm, as in
 `cross_entropy`. Measuring the loss in bits scales its gradient by
 $1/\ln 2$. Averaging the loss over $N$ predictions scales each
 prediction's contribution by $1/N$.
+
+## Using the gradient to reduce the loss
+
+The gradient points in the direction of steepest local increase in loss.
+To reduce the loss, take a small step in the opposite direction. The
+learning rate $\eta$ controls the size of that step.
+
+$$
+W_{\text{new}} = W - \eta \nabla_W L
+$$
+
+Continuing the `t → h` example above, take one step with the gradient we
+just checked.
+
+```py
+learning_rate = 0.1
+updated = W - learning_rate * grad_W
+print(cross_entropy(W[x], y))        # 4.1744 nats
+print(cross_entropy(updated[x], y))  # 4.0760 nats
+```
+
+Subtracting the negative derivative raises the score for `h`. Subtracting
+the positive derivatives lowers the competing scores. Every other row
+stays unchanged.
+
+A batch can contain both `t → h` and `t → e`, so the same score may help
+one prediction and hurt another. For the mean loss, we add each example's
+contribution to its row and divide by the total number of predictions.
